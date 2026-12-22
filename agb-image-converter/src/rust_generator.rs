@@ -40,7 +40,7 @@ pub(crate) fn generate_code(
     image_filename: &str,
     assignment_offset: Option<usize>,
     deduplicate: bool,
-) -> TokenStream {
+) -> (TokenStream, usize) {
     let output_variable_name = format_ident!("{}", output_variable_name);
 
     let width = image.width / 8;
@@ -119,7 +119,9 @@ pub(crate) fn generate_code(
         quote! { agb::display::tiled::TileFormat::EightBpp }
     };
 
-    quote! {
+    let generated_tiles = image.width * image.height / 8usize.pow(2);
+
+    let code = quote! {
         #[allow(non_upper_case_globals)]
         pub static #output_variable_name: agb::display::tile_data::TileData = {
             const _: &[u8] = include_bytes!(#image_filename);
@@ -146,5 +148,7 @@ pub(crate) fn generate_code(
 
             agb::display::tile_data::TileData::new(TILE_SET, TILE_SETTINGS, #width, #height)
         };
-    }
+    };
+
+    (code, generated_tiles)
 }

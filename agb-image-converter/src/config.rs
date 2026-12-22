@@ -1,10 +1,9 @@
-use std::collections::HashMap;
-
-use crate::{Colour, Colours};
+use crate::{Colour, Colours, debug::DebugFlag};
 
 pub(crate) trait Config {
-    fn images(&self) -> HashMap<String, &dyn Image>;
+    fn images(&self) -> Vec<(String, &dyn Image)>;
     fn transparent_colour(&self) -> Option<Colour>;
+    fn debug(&self) -> Option<&DebugFlag>;
 }
 
 pub(crate) trait Image {

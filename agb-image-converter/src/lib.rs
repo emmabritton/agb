@@ -6,7 +6,6 @@ use syn::parse::{Parse, Parser};
 use syn::{Expr, ExprLit, Lit, Token};
 use syn::{parse_macro_input, punctuated::Punctuated};
 
-use std::collections::HashMap;
 use std::iter;
 use std::{path::Path, str};
 
@@ -14,6 +13,7 @@ use quote::{ToTokens, quote};
 
 mod colour;
 mod config;
+mod debug;
 mod deduplicator;
 mod font_loader;
 mod image_loader;
@@ -113,6 +113,7 @@ struct IncludeBackgroundGfxInput {
     module_name: syn::Ident,
     visibility: syn::Visibility,
     transparent_colour: Colour,
+    debug: Option<debug::DebugFlag>,
     background_gfx_options: Vec<BackgroundGfxOption>,
 }
 
@@ -136,6 +137,8 @@ impl Parse for IncludeBackgroundGfxInput {
             Colour::from_rgb(255, 0, 255, 0)
         };
 
+        let debug = debug::DebugFlag::parse_optional(input)?;
+
         let background_gfx_options =
             input.parse_terminated(BackgroundGfxOption::parse, Token![,])?;
 
@@ -143,13 +146,14 @@ impl Parse for IncludeBackgroundGfxInput {
             module_name,
             visibility,
             transparent_colour,
+            debug,
             background_gfx_options: background_gfx_options.into_iter().collect(),
         })
     }
 }
 
 impl config::Config for IncludeBackgroundGfxInput {
-    fn images(&self) -> HashMap<String, &dyn config::Image> {
+    fn images(&self) -> Vec<(String, &dyn config::Image)> {
         self.background_gfx_options
             .iter()
             .map(|options| (options.module_name.clone(), options as &dyn config::Image))
@@ -158,6 +162,10 @@ impl config::Config for IncludeBackgroundGfxInput {
 
     fn transparent_colour(&self) -> Option<Colour> {
         Some(self.transparent_colour)
+    }
+
+    fn debug(&self) -> Option<&debug::DebugFlag> {
+        self.debug.as_ref()
     }
 }
 
@@ -172,25 +180,172 @@ pub fn include_background_gfx(input: TokenStream) -> TokenStream {
     include_gfx_from_config(config, visibility, module_name, Path::new(&root))
 }
 
+struct LoadedImage<'a> {
+    name: String,
+    settings: &'a dyn config::Image,
+    filename: std::path::PathBuf,
+    image: Image,
+    assignment_offset: Option<usize>,
+}
+
+impl LoadedImage<'_> {
+    fn num_tiles(&self) -> usize {
+        self.image.width * self.image.height / 8usize.pow(2)
+    }
+}
+
+fn background_debug_report<'a>(
+    flag: &'a debug::DebugFlag,
+    module_name: &syn::Ident,
+    images: &[LoadedImage],
+    generated_tile_counts: &[usize],
+    optimisation_results: &Palette16OptimisationResults,
+) -> debug::Report<'a> {
+    let transparent_colour = optimisation_results.transparent_colour;
+
+    let all_colours: Vec<_> = optimisation_results
+        .optimised_palettes
+        .iter()
+        .flat_map(|p| p.colours().map(Some).chain(iter::repeat(None)).take(16))
+        .collect();
+
+    let mut tracker = debug::ColourTracker::default();
+    let mut files = vec![];
+
+    for (loaded, &generated_tiles) in images.iter().zip(generated_tile_counts) {
+        let image = &loaded.image;
+        let pixels = (0..image.height)
+            .flat_map(|y| (0..image.width).map(move |x| image.colour(x, y)))
+            .map(|colour| match loaded.settings.colours() {
+                Colours::Colours16 => {
+                    let key = match (colour.is_transparent(), transparent_colour) {
+                        (true, Some(transparent_colour)) => transparent_colour,
+                        _ => colour,
+                    };
+
+                    if colour.is_transparent() || Some(key) == transparent_colour {
+                        debug::Pixel::Transparent
+                    } else {
+                        debug::Pixel::Opaque { key, shown: colour }
+                    }
+                }
+                Colours::Colours256 => debug::Pixel::Opaque {
+                    key: colour,
+                    shown: colour,
+                },
+            });
+        let colours = tracker.record(pixels);
+
+        let (kind, palettes) = match loaded.assignment_offset {
+            Some(offset) => (
+                "16 colours",
+                optimisation_results.assignments[offset..offset + loaded.num_tiles()]
+                    .iter()
+                    .copied()
+                    .collect(),
+            ),
+            None => (
+                "256 colours",
+                colours
+                    .colours
+                    .iter()
+                    .filter_map(|colour| all_colours.iter().position(|c| *c == Some(colour.key)))
+                    .map(|index| index / 16)
+                    .collect(),
+            ),
+        };
+
+        let tiles = if loaded.settings.deduplicate() {
+            format!(
+                "{generated_tiles} ({} before deduplicating)",
+                loaded.num_tiles()
+            )
+        } else {
+            generated_tiles.to_string()
+        };
+
+        files.push(debug::FileReport {
+            name: format!(
+                "{} => {:?} ({kind})",
+                loaded.name,
+                loaded.settings.filename()
+            ),
+            details: vec![("tiles", tiles)],
+            colours,
+            palettes,
+        });
+    }
+
+    let tile_count = |colours_16: bool| -> usize {
+        images
+            .iter()
+            .zip(generated_tile_counts)
+            .filter(|(loaded, _)| loaded.assignment_offset.is_some() == colours_16)
+            .map(|(_, count)| count)
+            .sum()
+    };
+    let (tiles_16, tiles_256) = (tile_count(true), tile_count(false));
+    let tiles = if tiles_16 != 0 && tiles_256 != 0 {
+        format!(
+            "{} ({tiles_16} 16 colour, {tiles_256} 256 colour)",
+            tiles_16 + tiles_256
+        )
+    } else {
+        (tiles_16 + tiles_256).to_string()
+    };
+
+    let palettes = optimisation_results
+        .optimised_palettes
+        .iter()
+        .filter(|palette| palette.colours().next().is_some())
+        .count();
+
+    debug::Report {
+        flag,
+        macro_name: "include_background_gfx",
+        module_name: Some(module_name.to_string()),
+        summary: vec![
+            ("tiles", tiles),
+            ("palettes", palettes.to_string()),
+            ("colours", tracker.total().to_string()),
+        ],
+        files,
+    }
+}
+
 fn include_gfx_from_config(
     config: Box<dyn config::Config>,
     visibility: syn::Visibility,
     module_name: syn::Ident,
     parent: &Path,
 ) -> TokenStream {
-    let images = config.images();
+    let images: Vec<_> = config
+        .images()
+        .into_iter()
+        .map(|(name, settings)| {
+            let filename = parent.join(settings.filename());
+            let image = Image::load_from_file(&filename);
+
+            LoadedImage {
+                name,
+                settings,
+                filename,
+                image,
+                assignment_offset: None,
+            }
+        })
+        .collect();
+    let mut images = images;
 
     let mut optimiser = Palette16Optimiser::new(config.transparent_colour());
-    let mut assignment_offsets = HashMap::new();
     let mut assignment_offset = 0;
 
     let mut palette256 = Palette256::new();
 
-    for (name, settings) in images.iter() {
-        let image_filename = &parent.join(settings.filename());
-        let image = Image::load_from_file(image_filename);
+    for loaded in images.iter_mut() {
+        let image = &loaded.image;
 
-        match settings.colours() {
+        match loaded.settings.colours() {
             Colours::Colours16 => {
                 let tile_size = 8;
                 if !image.width.is_multiple_of(tile_size) || !image.height.is_multiple_of(tile_size)
@@ -200,18 +355,17 @@ fn include_gfx_from_config(
 
                 add_to_optimiser(
                     &mut optimiser,
-                    &image,
+                    image,
                     tile_size,
                     tile_size,
                     config.transparent_colour(),
                 );
 
-                let num_tiles = image.width * image.height / 8usize.pow(2);
-                assignment_offsets.insert(name, assignment_offset);
-                assignment_offset += num_tiles;
+                loaded.assignment_offset = Some(assignment_offset);
+                assignment_offset += loaded.num_tiles();
             }
             Colours::Colours256 => {
-                palette256.add_image(&image);
+                palette256.add_image(image);
             }
         }
     }
@@ -222,20 +376,31 @@ fn include_gfx_from_config(
     let optimisation_results = palette256.extend_results(&optimisation_results);
 
     let mut image_code = vec![];
+    let mut generated_tile_counts = vec![];
 
-    for (image_name, &image) in images.iter() {
-        let assignment_offset = match image.colours() {
-            Colours::Colours16 => Some(assignment_offsets[image_name]),
-            _ => None,
-        };
-
-        image_code.push(convert_image(
-            image,
-            parent,
-            image_name,
+    for loaded in images.iter() {
+        let (code, num_tiles) = rust_generator::generate_code(
+            &loaded.name,
             &optimisation_results,
-            assignment_offset,
-        ));
+            &loaded.image,
+            &loaded.filename.to_string_lossy(),
+            loaded.assignment_offset,
+            loaded.settings.deduplicate(),
+        );
+
+        image_code.push(code);
+        generated_tile_counts.push(num_tiles);
+    }
+
+    if let Some(flag) = config.debug() {
+        background_debug_report(
+            flag,
+            &module_name,
+            &images,
+            &generated_tile_counts,
+            &optimisation_results,
+        )
+        .print();
     }
 
     let palette_code = rust_generator::generate_palette_code(&optimisation_results);
@@ -314,27 +479,6 @@ pub fn include_aseprite_inner(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn include_aseprite_256_inner(input: TokenStream) -> TokenStream {
     sprite::include_multi(input)
-}
-
-fn convert_image(
-    settings: &dyn config::Image,
-    parent: &Path,
-    variable_name: &str,
-    optimisation_results: &Palette16OptimisationResults,
-    assignment_offset: Option<usize>,
-) -> proc_macro2::TokenStream {
-    let image_filename = &parent.join(settings.filename());
-    let image = Image::load_from_file(image_filename);
-    let deduplicate = settings.deduplicate();
-
-    rust_generator::generate_code(
-        variable_name,
-        optimisation_results,
-        &image,
-        &image_filename.to_string_lossy(),
-        assignment_offset,
-        deduplicate,
-    )
 }
 
 fn add_to_optimiser(

@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::error::Error;
+use std::ops::Range;
 
 use image::{DynamicImage, GenericImageView};
 use snafu::{Snafu, ensure};
@@ -6,6 +8,7 @@ use syn::{LitInt, LitStr, Token, parse::Parse};
 
 use crate::loader::{self, AnimationDirection};
 
+use crate::debug::{self, DebugFlag};
 use crate::{OUT_DIR_TOKEN, colour::Colour, get_out_dir, palette16::Palette16};
 
 pub const TRANSPARENT_COLOUR: Colour = Colour::from_rgb(255, 0, 255, 0);
@@ -17,6 +20,8 @@ pub struct FileEntry {
 
 impl Parse for Input {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let debug = DebugFlag::parse_optional(input)?;
+
         let mut files = Vec::new();
 
         while !input.is_empty() {
@@ -65,7 +70,7 @@ impl Parse for Input {
             }
         }
 
-        Ok(Input { files })
+        Ok(Input { files, debug })
     }
 }
 
@@ -89,6 +94,7 @@ fn valid_sprite_size(width: u32, height: u32) -> bool {
 
 pub struct Input {
     pub files: Vec<FileEntry>,
+    pub debug: Option<DebugFlag>,
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +107,7 @@ pub struct Tag {
 
 pub struct Expanded {
     pub input_files: Vec<String>,
+    pub sprites_per_file: Vec<usize>,
     pub sprites: Vec<DynamicImage>,
     pub tags: Vec<Tag>,
 }
@@ -129,8 +136,84 @@ impl Sprite {
 
 pub struct PreOptimisation {
     pub input_files: Vec<String>,
+    pub sprites_per_file: Vec<usize>,
     pub sprites: Vec<Sprite>,
     pub tags: Vec<Tag>,
+}
+
+impl PreOptimisation {
+    /// `colour_key` gives what the colour is considered to be when working out if two colours are
+    /// the same, and `palettes` gives which palettes get used by the sprites with the given indexes.
+    pub fn debug_report<'a>(
+        &self,
+        flag: &'a DebugFlag,
+        macro_name: &'static str,
+        input: &Input,
+        num_palettes: usize,
+        colour_key: impl Fn(Colour) -> Colour,
+        palettes: impl Fn(Range<usize>, &debug::FileColours) -> BTreeSet<usize>,
+    ) -> debug::Report<'a> {
+        fn tiles(sprites: &[Sprite]) -> usize {
+            sprites
+                .iter()
+                .map(|sprite| (sprite.size.0 * sprite.size.1 / 64) as usize)
+                .sum()
+        }
+
+        let mut tracker = debug::ColourTracker::default();
+        let mut files = vec![];
+        let mut start = 0;
+
+        for (entry, &count) in input.files.iter().zip(&self.sprites_per_file) {
+            let range = start..start + count;
+            start += count;
+
+            let sprites = &self.sprites[range.clone()];
+
+            let colours = tracker.record(sprites.iter().flat_map(|sprite| &sprite.data).map(
+                |&colour| {
+                    if colour.is_transparent() {
+                        debug::Pixel::Transparent
+                    } else {
+                        debug::Pixel::Opaque {
+                            key: colour_key(colour),
+                            shown: colour,
+                        }
+                    }
+                },
+            ));
+
+            let sizes: BTreeSet<_> = sprites.iter().map(|sprite| sprite.size).collect();
+            let sizes = sizes
+                .iter()
+                .map(|(width, height)| format!("{width}x{height}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            files.push(debug::FileReport {
+                name: format!("{:?}", entry.path),
+                details: vec![
+                    ("sprites", format!("{count} ({sizes})")),
+                    ("tiles", tiles(sprites).to_string()),
+                ],
+                palettes: palettes(range, &colours),
+                colours,
+            });
+        }
+
+        debug::Report {
+            flag,
+            macro_name,
+            module_name: None,
+            summary: vec![
+                ("sprites", self.sprites.len().to_string()),
+                ("tiles", tiles(&self.sprites).to_string()),
+                ("palettes", num_palettes.to_string()),
+                ("colours", tracker.total().to_string()),
+            ],
+            files,
+        }
+    }
 }
 
 #[derive(Debug, Snafu)]
@@ -172,6 +255,7 @@ impl Input {
         let mut tag_index = 0;
         let mut sprites = Vec::new();
         let mut tags = Vec::new();
+        let mut sprites_per_file = Vec::new();
 
         // Resolve paths for both local crate and workspace contexts
         let resolved_files: Vec<_> = self
@@ -182,6 +266,7 @@ impl Input {
 
         for (resolved_path, size_override) in &resolved_files {
             let (images, file_tags) = loader::generate_from_file(resolved_path);
+            let sprites_before_this_file = sprites.len();
 
             let split_factor = if let &Some((target_w, target_h)) = size_override
                 && let Some(first) = images.first()
@@ -241,6 +326,8 @@ impl Input {
                     sprites.push(image.clone());
                 }
             }
+
+            sprites_per_file.push(sprites.len() - sprites_before_this_file);
         }
 
         Ok(Expanded {
@@ -248,6 +335,7 @@ impl Input {
                 .iter()
                 .map(|(path, _)| path.to_string_lossy().into_owned())
                 .collect(),
+            sprites_per_file,
             sprites,
             tags,
         })
@@ -258,6 +346,7 @@ impl Expanded {
     pub fn to_pre_optimisation(&self) -> Result<PreOptimisation, Box<dyn Error>> {
         Ok(PreOptimisation {
             input_files: self.input_files.clone(),
+            sprites_per_file: self.sprites_per_file.clone(),
             tags: self.tags.clone(),
             sprites: self
                 .sprites

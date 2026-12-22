@@ -22,11 +22,37 @@ pub fn include_multi(tokens: TokenStream) -> TokenStream {
 }
 
 fn process_input(input: &Input) -> Result<TokenStream, Box<dyn Error>> {
-    let output = input
-        .to_expanded()?
-        .to_pre_optimisation()?
-        .to_optimised_multi()?
-        .to_output()?;
+    let pre_optimisation = input.to_expanded()?.to_pre_optimisation()?;
+    let optimised = pre_optimisation.to_optimised_multi()?;
+
+    if let Some(flag) = &input.debug {
+        // the palettes get put at the end of the sprite palettes
+        let index_offset = 256 - optimised.palettes.len();
+
+        pre_optimisation
+            .debug_report(
+                flag,
+                "include_aseprite_256",
+                input,
+                optimised.palettes.len() / 16,
+                // two colours are the same here if they are the same once converted for the GBA
+                |colour| Colour::from_rgb(colour.r & 0xf8, colour.g & 0xf8, colour.b & 0xf8, 255),
+                |_, colours| {
+                    colours
+                        .colours
+                        .iter()
+                        .filter_map(|colour| {
+                            let rgb15 = colour.key.to_rgb15();
+                            optimised.palettes.iter().position(|&c| c == rgb15)
+                        })
+                        .map(|index| (index + index_offset) / 16)
+                        .collect()
+                },
+            )
+            .print();
+    }
+
+    let output = optimised.to_output()?;
 
     Ok(quote! {#output}.into())
 }

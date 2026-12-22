@@ -18,11 +18,28 @@ pub fn include_regular(tokens: TokenStream) -> TokenStream {
 }
 
 fn process_input(input: &Input) -> Result<TokenStream, Box<dyn Error>> {
-    let output = input
-        .to_expanded()?
-        .to_pre_optimisation()?
-        .to_optimised()?
-        .to_output()?;
+    let pre_optimisation = input.to_expanded()?.to_pre_optimisation()?;
+    let optimised = pre_optimisation.to_optimised()?;
+
+    if let Some(flag) = &input.debug {
+        pre_optimisation
+            .debug_report(
+                flag,
+                "include_aseprite",
+                input,
+                optimised.palettes.len(),
+                |colour| colour,
+                |sprites, _| {
+                    optimised.sprites[sprites]
+                        .iter()
+                        .map(|sprite| sprite.palette as usize)
+                        .collect()
+                },
+            )
+            .print();
+    }
+
+    let output = optimised.to_output()?;
 
     Ok(quote! {#output}.into())
 }
