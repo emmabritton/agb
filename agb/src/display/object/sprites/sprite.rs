@@ -218,6 +218,64 @@ macro_rules! align_bytes {
 ///     "examples/gfx/small_item.aseprite"
 /// );
 /// ```
+///
+/// # Debugging
+///
+/// If you want to know how many tiles, palettes and colours your sprites are
+/// using, you can add `debug` before the list of files. This prints a report
+/// during compilation, so you'll see it in the output of `cargo build` whenever
+/// the crate gets recompiled.
+///
+/// `debug` on its own is the same as `debug = 1`, and you can ask for more
+/// detail with `debug = 2` or `debug = 3`:
+///
+/// 1. The total number of sprites, tiles, palettes and colours.
+/// 2. As above, plus the number of sprites, tiles, colours and new colours for
+///    each file and which palettes it uses.
+/// 3. As above, plus the list of colours in each file, with `new` next to the
+///    new ones.
+///
+/// A colour is new if this is the first file in this call to
+/// `include_aseprite!` which uses it. Transparency isn't counted as a colour,
+/// files which need it are marked with `+ transparent`.
+///
+/// ```rust,no_run
+/// # #![no_std]
+/// # #![no_main]
+/// use agb::include_aseprite;
+/// include_aseprite!(
+///     mod sprites,
+///     debug = 3,
+///     "examples/gfx/crab.aseprite",
+///     "examples/gfx/crab-small.aseprite"
+/// );
+/// ```
+///
+/// ```text
+/// [agb] include_aseprite! (src/main.rs:5)
+///   sprites:  2
+///   tiles:    20
+///   palettes: 1
+///   colours:  4
+///   "examples/gfx/crab.aseprite"
+///     sprites:  1 (32x32)
+///     tiles:    16
+///     colours:  4 (4 new) + transparent
+///     palettes: 0
+///       #000000 new
+///       #f66700 new
+///       #cb5400 new
+///       #ffffff new
+///   "examples/gfx/crab-small.aseprite"
+///     sprites:  1 (16x16)
+///     tiles:    4
+///     colours:  4 (0 new) + transparent
+///     palettes: 0
+///       #f66700
+///       #cb5400
+///       #000000
+///       #ffffff
+/// ```
 #[macro_export]
 macro_rules! include_aseprite {
     ($v: vis mod $module: ident, $($aseprite_args: tt)*) => {
@@ -251,6 +309,11 @@ macro_rules! include_aseprite {
 /// Like [`include_aseprite!`], you can specify a target sprite size before a
 /// file path to split frames into smaller sprites. See [`include_aseprite!`]
 /// for details.
+///
+/// The `debug` flag from [`include_aseprite!`] is also supported. Colours are
+/// counted after they've been converted to the 15-bit colours the Game Boy
+/// Advance uses, and the palettes are numbered by where they end up in the
+/// sprite palettes (they are put at the end, so a single palette is number 15).
 #[macro_export]
 macro_rules! include_aseprite_256 {
     ($v: vis mod $module: ident, $($aseprite_args: tt)*) => {

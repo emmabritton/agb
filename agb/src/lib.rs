@@ -235,6 +235,53 @@ extern crate self as agb;
 ///     HUD => deduplicate "examples/gfx/hud.aseprite", // you can still import 16-colour backgrounds at the same time
 /// );
 /// ```
+///
+/// # Debugging
+///
+/// If you want to know how many tiles, palettes and colours your backgrounds are using, you can add `debug`
+/// before the list of files (after the transparent colour if you have one). This prints a report during
+/// compilation, so you'll see it in the output of `cargo build` whenever the crate gets recompiled.
+///
+/// `debug` on its own is the same as `debug = 1`, and you can ask for more detail with `debug = 2` or `debug = 3`:
+///
+/// 1. The total number of tiles, palettes and colours.
+/// 2. As above, plus the number of tiles, colours and new colours for each file and which palettes it uses.
+/// 3. As above, plus the list of colours in each file, with `new` next to the new ones.
+///
+/// A colour is new if this is the first file in this call to `include_background_gfx!` which uses it.
+/// The transparent colour isn't counted as a colour, files which need it are marked with `+ transparent`.
+///
+/// ```rust,no_run
+/// # #![no_std]
+/// # #![no_main]
+/// agb::include_background_gfx!(
+///     mod backgrounds,
+///     debug = 3,
+///     BEACH => "examples/gfx/beach-background.aseprite",
+///     HUD => "examples/gfx/hud.aseprite",
+/// );
+/// ```
+///
+/// ```text
+/// [agb] include_background_gfx! mod backgrounds (src/main.rs:6)
+///   tiles:    630
+///   palettes: 1
+///   colours:  11
+///   BEACH => "examples/gfx/beach-background.aseprite" (16 colours)
+///     tiles:    600
+///     colours:  10 (10 new)
+///     palettes: 0
+///       #00bdfe new
+///       #ffffff new
+///       ...
+///   HUD => "examples/gfx/hud.aseprite" (16 colours)
+///     tiles:    30
+///     colours:  3 (1 new) + transparent
+///     palettes: 0
+///       #000000 new
+///       #ffffff
+///       #ac3232
+/// ```
 pub use agb_image_converter::include_background_gfx;
 
 #[doc(hidden)]

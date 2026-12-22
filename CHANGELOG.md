@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - You can now modify the volume of `Tracker`, watch for loops, set the position, and use it with any frequency.
 - New methods `GraphicsFrame::replace_tile` and `GraphicsFrame::replace_tile_affine` which let you handle tile replacements while frame processing.
 - Vector2D&gt;T&lt;::signum() which returns a vector with values -1, 0 or 1 depending on the sign of the original components.
+- `include_background_gfx!`, `include_aseprite!` and `include_aseprite_256!` accept an optional `debug` flag (`debug`, or `debug = 1` to `debug = 3`) which prints the number of tiles, palettes and colours used while compiling, with more detail per file at the higher levels.
 
 ### Changed
 
